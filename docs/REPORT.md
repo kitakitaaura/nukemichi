@@ -66,8 +66,8 @@ dedicated worker (js/src/worker.js → engine.js)
   | Transfer `ReadableStream`/`WritableStream` | yes | yes | **no** ("can not be cloned") |
   | `WebSocket`, IndexedDB, OPFS, `navigator.locks` in a worker | yes | yes | yes |
 
-  You suspected `RTCPeerConnection` is missing from workers. It is, in all
-  three engines. Transfer support is uneven, so every byte crossing the worker
+  `RTCPeerConnection` is missing from workers in all three engines, so the
+  WebRTC signaling has to stay on the main thread. Transfer support is uneven, so every byte crossing the worker
   boundary goes over a MessagePort with credit-based flow control
   (`js/src/ports.js`), which works everywhere. The WebSocket carrier runs
   entirely inside the worker. Running Tor inline costs little: 2 long tasks
