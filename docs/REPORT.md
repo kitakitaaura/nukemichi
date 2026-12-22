@@ -1,6 +1,6 @@
 # Nukemichi feasibility report
 
-Dates: 2026-11-16 to 2026-11-17. Repo: this directory. Nothing is pushed.
+Dates: 2026-11-16 to 2026-11-17.
 
 ## 1. Verdicts
 
@@ -67,8 +67,8 @@ dedicated worker (js/src/worker.js → engine.js)
   | `WebSocket`, IndexedDB, OPFS, `navigator.locks` in a worker | yes | yes | yes |
 
   `RTCPeerConnection` is missing from workers in all three engines, so the
-  WebRTC signaling has to stay on the main thread. Transfer support is uneven, so every byte crossing the worker
-  boundary goes over a MessagePort with credit-based flow control
+  WebRTC signaling has to stay on the main thread. Transfer support is uneven,
+  so every byte crossing the worker boundary goes over a MessagePort with credit-based flow control
   (`js/src/ports.js`), which works everywhere. The WebSocket carrier runs
   entirely inside the worker. Running Tor inline costs little: 2 long tasks
   at bootstrap (max 148 ms) and none during a 1 MiB download. So `worker:
