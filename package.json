@@ -41,7 +41,7 @@
     "wasm"
   ],
   "scripts": {
-    "build": "cd crates/nukemichi-wasm && wasm-pack build --target web --release --out-dir ../../js/pkg --out-name nukemichi && rm -f ../../js/pkg/.gitignore",
+    "build": "sh scripts/build.sh",
     "prepack": "test -f js/pkg/nukemichi_bg.wasm || (echo 'run npm run build first' && exit 1)"
   }
 }

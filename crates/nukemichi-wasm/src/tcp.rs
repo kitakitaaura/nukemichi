@@ -12,7 +12,7 @@ use crate::error::JsTorError;
 use crate::runtime::WasmRuntime;
 
 /// turn an async byte stream into `{ readable, writable }` for js.
-fn to_js_pair<S>(stream: S) -> Result<JsValue, JsValue>
+pub(crate) fn to_js_pair<S>(stream: S) -> Result<JsValue, JsValue>
 where
     S: AsyncRead + AsyncWrite + Unpin + 'static,
 {

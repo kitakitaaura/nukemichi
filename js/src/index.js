@@ -8,7 +8,7 @@
 // webrtc signaling (workers have no rtcpeerconnection) and byte relaying.
 
 import {
-  deserializeError, pipeReadableToPort, portToReadable, relayChannelToPort, writableToPort,
+  deserializeError, headerText, pipeReadableToPort, portToReadable, relayChannelToPort, writableToPort,
 } from './ports.js';
 import { openDataChannel } from './snowflake.js';
 
@@ -59,7 +59,7 @@ async function fetchWith(raw, input, init) {
       signal: req.signal,
       ...(req.anonOptions ? { anonOptions: req.anonOptions } : {}),
     });
-    const location = res.headers.get('location');
+    const location = headerText(res.headers.get('location'));
     if (REDIRECTS.has(res.status) && location && req.redirect !== 'manual') {
       if (req.redirect === 'error') throw new TypeError(`nukemichi.fetch: redirect to ${location} with redirect: 'error'`);
       if (hop >= 20) throw new TypeError('nukemichi.fetch: too many redirects');
@@ -110,6 +110,7 @@ class WorkerHost {
     this.worker = makeWorker(opts.workerUrl ?? new URL('./worker.js', import.meta.url));
     this.seq = 0;
     this.pending = new Map();
+    this.services = new Map(); // onStream callbacks, by the id of their host call
     this.log = opts.log;
     this.worker.onmessage = (ev) => this.onMessage(ev.data);
     // a worker that fails to load (file:// pages, a csp without blob:) reports
@@ -123,6 +124,11 @@ class WorkerHost {
   onMessage(m) {
     if (m.log) { this.log?.(...m.log); return; }
     if (m.rtc) { this.openRtc(m.rtc); return; }
+    if (m.stream) {
+      const { service, readPort, writePort } = m.stream;
+      this.services.get(service)?.({ readable: portToReadable(readPort), writable: writableToPort(writePort) });
+      return;
+    }
     const p = this.pending.get(m.id);
     if (!p) return;
     this.pending.delete(m.id);
@@ -176,8 +182,29 @@ class WorkerHost {
     const r = await this.call('connect', { host, port, options }).promise;
     return { readable: portToReadable(r.readPort), writable: writableToPort(r.writePort) };
   }
+  async host(key, port, onStream) {
+    const { id, promise } = this.call('host', { key, port });
+    this.services.set(id, onStream);
+    try {
+      const { address } = await promise;
+      return {
+        address,
+        status: () => this.call('hostStatus', { service: id }).promise,
+        close: () => { this.services.delete(id); return this.call('hostClose', { service: id }).promise; },
+      };
+    } catch (e) {
+      this.services.delete(id);
+      throw e;
+    }
+  }
   stats() { return this.call('stats').promise; }
-  async close() { await this.call('close').promise; this.worker.terminate(); }
+  async close() {
+    await this.call('close').promise;
+    this.worker.terminate();
+    this.failed = new Error('nukemichi: the client was closed');
+    for (const p of this.pending.values()) p.reject(this.failed);
+    this.pending.clear();
+  }
 }
 
 /** Run the engine on the calling thread. */
@@ -190,6 +217,15 @@ class InlineHost {
   }
   raw(url, init) { return this.engine.fetch(url, init); }
   connect(host, port, options) { return this.engine.connect(host, port, options); }
+  async host(key, port, onStream) {
+    const service = this.engine.host(key, port, onStream);
+    let open = true;
+    return {
+      address: service.address,
+      status: async () => (open ? service.status : 'Stopped'),
+      close: async () => { if (open) service.free(); open = false; },
+    };
+  }
   async stats() { return { ...this.engine.stats(), status: this.engine.status() }; }
   close() { return this.engine.close(); }
 }
@@ -238,6 +274,20 @@ export function createClient(opts = {}) {
      *   tls: run TLS with full certificate checks for `hostname`.
      */
     connect: async (hostname, port, options = {}) => { await ready; return host.connect(hostname, port, options); },
+    /**
+     * Host an onion service from this page. `onStream` gets a raw
+     * { readable, writable } pair for each connection to `port`; pass it to
+     * serveHttp() (http-server.js) to answer HTTP.
+     *
+     * Resolves to { address, status(), close() }. `close()` takes no more
+     * connections; the ones onStream already got are yours to end. `status()` resolves to
+     * Arti's view of the service; it is reachable from 'Running' on.
+     *
+     * @param {{key: Uint8Array, port?: number, onStream: Function}} options
+     *   key: 32 random bytes. The same key gives the same address, and anyone
+     *   who has it can take the address over.
+     */
+    host: async ({ key, port = 80, onStream }) => { await ready; return host.host(key, port, onStream); },
     stats: async () => { await ready; return host.stats(); },
     close: async () => { await ready.catch(() => {}); return host.close(); },
   };

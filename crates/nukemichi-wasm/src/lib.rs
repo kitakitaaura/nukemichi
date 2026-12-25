@@ -18,6 +18,7 @@ mod decode;
 mod error;
 mod fast_bootstrap;
 mod fetch;
+mod host;
 mod isolation;
 mod runtime;
 mod snowflake;
@@ -38,7 +39,7 @@ use arti_client::{TorClient as ArtiTorClient, TorClientConfig};
 use isolation::{IsolationGroups, KeyError, MAX_KEY_LEN};
 use serde::Deserialize;
 use crate::runtime::WasmRuntime;
-use tracing::{debug, info, error};
+use tracing::{debug, error, info, warn};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use wasm_bindgen::prelude::*;
@@ -177,6 +178,11 @@ impl tracing::field::Visit for MessageVisitor {
         }
     }
 
+    // arti's errors keep the actual reason in their sources.
+    fn record_error(&mut self, field: &tracing::field::Field, value: &(dyn std::error::Error + 'static)) {
+        self.record_str(field, &error::with_sources(value));
+    }
+
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
         if field.name() == "message" {
             self.message = value.to_string();
@@ -260,6 +266,33 @@ impl TorClientOptions {
     }
 }
 
+/// a running onion service. `free()` stops it; streams that js already has
+/// stay open until js closes them.
+#[wasm_bindgen]
+pub struct HostedService {
+    running: host::Running,
+}
+
+#[wasm_bindgen]
+impl HostedService {
+    /// the `.onion` address, without a port.
+    #[wasm_bindgen(getter)]
+    pub fn address(&self) -> Option<String> {
+        use safelog::DisplayRedacted as _;
+        self.running.service.onion_address().map(|id| id.display_unredacted().to_string())
+    }
+
+    /// arti's view of the service, as text (`Bootstrapping`, `Running`, ...).
+    #[wasm_bindgen(getter)]
+    pub fn status(&self) -> String {
+        let status = self.running.service.status();
+        match status.current_problem() {
+            Some(p) => format!("{:?}: {p:?}", status.state()),
+            None => format!("{:?}", status.state()),
+        }
+    }
+}
+
 /// tor client for making http requests through the tor network
 #[wasm_bindgen]
 pub struct TorClient {
@@ -270,6 +303,8 @@ pub struct TorClient {
     isolation: RefCell<IsolationGroups<(Arc<futures_rustls::rustls::ClientConfig>, conn::Slot)>>,
     /// circuit slot for requests without an isolation key.
     default_slot: conn::Slot,
+    /// onion services hosted so far (see host.rs).
+    hosted: RefCell<host::Hosted>,
 }
 
 #[wasm_bindgen]
@@ -387,6 +422,25 @@ impl TorClient {
         })
     }
 
+    /// host an onion service from this page.
+    ///
+    /// `seed` is the 32-byte ed25519 secret key behind the address: the same
+    /// seed always gives the same address, and whoever has it can take the
+    /// address over. `on_stream` gets a `{ readable, writable }` pair for each
+    /// connection to `port`.
+    #[wasm_bindgen(js_name = host)]
+    pub fn host(&self, seed: Vec<u8>, port: u16, on_stream: js_sys::Function) -> Result<HostedService, JsValue> {
+        let client = self
+            .inner
+            .as_ref()
+            .ok_or_else(|| JsTorError::not_initialized().into_js_value())?;
+        let seed: [u8; 32] = seed.try_into().map_err(|_| {
+            JsTorError::new("INVALID_OPTIONS", "validation", "key must be 32 bytes".to_string(), false).into_js_value()
+        })?;
+        let running = host::launch(client, &mut self.hosted.borrow_mut(), &seed, port, on_stream)?;
+        Ok(HostedService { running })
+    }
+
     /// arti's bootstrap status as text (for progress displays).
     #[wasm_bindgen(js_name = bootstrapStatus)]
     pub fn bootstrap_status(&self) -> String {
@@ -432,6 +486,13 @@ async fn create_client(options: TorClientOptions) -> Result<TorClient, JsValue> 
             config_builder.bridges().bridges().push(b);
         }
     }
+
+    // arti remembers how fast circuits were on earlier visits, and gives up on
+    // slower ones after as little as 2 s. each visit gets another snowflake
+    // proxy though, and with a slow one every circuit would fail.
+    config_builder
+        .override_net_params()
+        .insert("cbtmintimeout".to_string(), 6_000);
 
     // storage paths (required by config validation, but not used on wasm)
     config_builder
@@ -490,6 +551,7 @@ async fn create_client(options: TorClientOptions) -> Result<TorClient, JsValue> 
         tls: tls::TlsConfigs::new(make_tls_config()),
         isolation: RefCell::new(IsolationGroups::default()),
         default_slot: conn::Slot::new(),
+        hosted: RefCell::default(),
     })
 }
 
@@ -646,8 +708,10 @@ async fn fetch_impl(
     let js_headers = web_sys::Headers::new()
         .map_err(|e| JsTorError::internal(format!("Failed to create Headers: {:?}", e)).into_js_value())?;
     for (key, value) in &result.headers {
-        js_headers.append(key, value)
-            .map_err(|e| JsTorError::internal(format!("Failed to set header {}: {:?}", key, e)).into_js_value())?;
+        // like browsers, ignore a header that is not valid instead of losing the page.
+        if js_headers.append(key, &fetch::byte_string(value)).is_err() {
+            warn!("ignored a response header that is not valid: {key:?}");
+        }
     }
 
     // the signal is threaded through the unfold state so abort interrupts each chunk read.

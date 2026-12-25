@@ -499,6 +499,19 @@ where
     Ok(())
 }
 
+/// header bytes as text: utf-8 where they are, else latin-1, which can hold any byte.
+fn header_text(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    }
+}
+
+/// `value` the way javascript's `Headers` holds it: one character per byte.
+pub fn byte_string(value: &str) -> String {
+    value.bytes().map(char::from).collect()
+}
+
 /// write the http request and read response headers.
 ///
 /// returns the parsed status/headers, the body framing mode, and any overflow
@@ -556,8 +569,7 @@ where
         let header_bytes = &header_buf[..header_end];
         let remaining = header_buf[header_end + 4..].to_vec();
 
-        let header_str = std::str::from_utf8(header_bytes)
-            .map_err(|e| JsTorError::http_request(format!("Invalid HTTP headers: {}", e)))?;
+        let header_str = header_text(header_bytes);
 
         let mut lines = header_str.lines();
 
@@ -1665,6 +1677,15 @@ mod tests {
         assert_eq!(status, 200);
         assert!(headers.iter().any(|(k, _)| k == "x-good"));
         assert!(headers.iter().all(|(k, _)| k != "garbage line"));
+    }
+
+    #[test]
+    fn header_bytes_outside_ascii_are_kept() {
+        assert_eq!(header_text("x: “a”".as_bytes()), "x: “a”");
+        assert_eq!(header_text(b"x: caf\xe9"), "x: caf\u{e9}");
+        // javascript headers take one character per byte.
+        assert_eq!(byte_string("caf\u{e9}“"), "caf\u{c3}\u{a9}\u{e2}\u{80}\u{9c}");
+        assert_eq!(byte_string("plain"), "plain");
     }
 
     #[test]

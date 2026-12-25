@@ -10,3 +10,23 @@ opt-level = "z"
 # slotmap-careful's safety checks rely on not being over-optimized (from tor-js).
 [profile.release.package.slotmap-careful]
 opt-level = 2
+
+# Arti with patches/arti-wasm.patch applied. scripts/arti.sh puts it in arti/.
+[patch."https://github.com/voltrevo/arti"]
+arti-client = { path = "arti/crates/arti-client" }
+safelog = { path = "arti/crates/safelog" }
+tor-async-utils = { path = "arti/crates/tor-async-utils" }
+tor-cell = { path = "arti/crates/tor-cell" }
+tor-chanmgr = { path = "arti/crates/tor-chanmgr" }
+tor-checkable = { path = "arti/crates/tor-checkable" }
+tor-dirmgr = { path = "arti/crates/tor-dirmgr" }
+tor-general-addr = { path = "arti/crates/tor-general-addr" }
+tor-guardmgr = { path = "arti/crates/tor-guardmgr" }
+tor-hscrypto = { path = "arti/crates/tor-hscrypto" }
+tor-hsservice = { path = "arti/crates/tor-hsservice" }
+tor-llcrypto = { path = "arti/crates/tor-llcrypto" }
+tor-netdoc = { path = "arti/crates/tor-netdoc" }
+tor-persist = { path = "arti/crates/tor-persist" }
+tor-proto = { path = "arti/crates/tor-proto" }
+tor-rtcompat = { path = "arti/crates/tor-rtcompat" }
+web-time-compat = { path = "arti/crates/web-time-compat" }

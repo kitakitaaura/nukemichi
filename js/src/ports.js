@@ -14,6 +14,11 @@ function toBuffer(chunk) {
   return u8.byteOffset === 0 && u8.byteLength === u8.buffer.byteLength ? u8.buffer : u8.slice().buffer;
 }
 
+/** A header value holds one character per byte, but the addresses in them can be utf-8. */
+export function headerText(value) {
+  return value && new TextDecoder().decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
+}
+
 export function serializeError(e) {
   return { name: e?.name ?? 'Error', message: e?.message ?? String(e), code: e?.code, kind: e?.kind, retryable: e?.retryable, torKind: e?.torKind };
 }

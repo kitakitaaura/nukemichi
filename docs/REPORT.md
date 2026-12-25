@@ -24,8 +24,8 @@ They do not come from the browser or the wasm build.
 | **tor-js** ("TorJS", ethereum/tor-js) v0.4.4 | MIT OR Apache-2.0 | Active (release 2026-10-29) | Full `arti-client` from the voltrevo/arti fork; IndexedDB storage; streaming fetch; isolation keys. In browsers it **needs a gateway server** (KPS over WebRTC, then HTTP CONNECT to relays). No Snowflake/WebTunnel. TLS via `rustls-rustcrypto 0.0.2-alpha`. | **Used as the base.** Its runtime, storage and HTTP code are good. The gateway breaks the "no proxy server" goal, so Nukemichi replaces it with Snowflake. |
 | **Arti** upstream 2.7.0 (crates 0.48, 2026-11-04) | MIT OR Apache-2.0 | Active | `arti-client --no-default-features` compiles for wasm32 since spring 2026 (MRs 3816, 3819, 3820). There is **no upstream wasm runtime or storage**: MRs 4160–4166 (in-memory state, BlobStore seam, wasm CI) were closed unmerged 2026-06-28. Issues #2445 and #2446 ("No WASM in CI") are open. #2798 (guardmgr panic on wasm) was fixed 2026-11-12. | Not usable alone. The voltrevo/arti fork is Arti 2.7.0 plus about 2,000 lines: JS-backed dir/state storage, wasm time, zstd-wasm and the guardmgr fix. |
 
-Nukemichi does not fork or vendor Arti. It pins the voltrevo/arti fork that
-tor-js uses (rev `2527494`) as a git dependency, unmodified.
+Nukemichi does not vendor Arti. It pins the voltrevo/arti fork that tor-js uses
+(rev `2527494`) and applies `patches/arti-wasm.patch` to it at build time.
 
 ## 3. Architecture and crate choices
 
@@ -350,7 +350,8 @@ What dominates it (twiggy on a release build with names; proportions only):
     Firefox with `media.peerconnection.enabled=false`, and enterprise policies
     that block WebRTC or the Snowflake broker.
   - A page's Content-Security-Policy must allow `wasm-unsafe-eval`,
-    `connect-src` to the broker and bridge, and workers.
+    `connect-src` to both brokers (`snowflake-broker.torproject.net` and
+    `1098762253.rsc.cdn77.org`) and the bridge, and workers.
 - **Supply chain.** It depends on the voltrevo/arti fork, which carries
   ~2,000 lines of patches on 2.7.0 that are not upstream. Upstream Arti has no
   wasm runtime or wasm CI, so any upgrade may break the build.

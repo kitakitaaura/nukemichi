@@ -1,0 +1,671 @@
+diff --git a/crates/arti-client/src/client.rs b/crates/arti-client/src/client.rs
+index 5659a739..80265518 100644
+--- a/crates/arti-client/src/client.rs
++++ b/crates/arti-client/src/client.rs
+@@ -316,8 +316,17 @@ impl InertTorClient {
+     ///
+     /// Returns `Ok(None)` if keystore use is disabled.
+     fn create_keymgr(config: &TorClientConfig) -> StdResult<Option<Arc<KeyMgr>>, ErrorDetail> {
+-        // On WASM, skip keystore creation entirely (no filesystem access)
+-        #[cfg(target_arch = "wasm32")]
++        // On WASM there is no filesystem, so the only possible keystore is the in-memory one.
++        #[cfg(all(target_arch = "wasm32", feature = "ephemeral-keystore"))]
++        {
++            let store = ArtiEphemeralKeystore::new("ephemeral".to_string());
++            let keymgr = KeyMgrBuilder::default()
++                .primary_store(Box::new(store))
++                .build()
++                .map_err(|_| internal!("failed to build keymgr"))?;
++            return Ok(Some(Arc::new(keymgr)));
++        }
++        #[cfg(all(target_arch = "wasm32", not(feature = "ephemeral-keystore")))]
+         {
+             info!("Running without a keystore (WASM)");
+             return Ok(None);
+@@ -565,7 +574,9 @@ impl InertTorClient {
+     /// using the given configuration.
+     ///
+     /// See [`TorClient::create_onion_service`].
+-    #[cfg(feature = "onion-service-service")]
++    ///
++    /// Not available on WASM, where state is in memory, private to each running client.
++    #[cfg(all(feature = "onion-service-service", not(target_arch = "wasm32")))]
+     #[instrument(skip_all, level = "trace")]
+     pub fn create_onion_service(
+         &self,
+@@ -1040,9 +1051,11 @@ impl<R: Runtime> TorClient<R> {
+ 
+         #[cfg(not(target_arch = "wasm32"))]
+         let (state_dir, mistrust) = config.state_dir()?;
+-        #[cfg(feature = "onion-service-service")]
++        #[cfg(all(feature = "onion-service-service", not(target_arch = "wasm32")))]
+         let state_directory =
+             StateDirectory::new(&state_dir, mistrust).map_err(ErrorDetail::StateAccess)?;
++        #[cfg(all(feature = "onion-service-service", target_arch = "wasm32"))]
++        let state_directory = StateDirectory::new_in_memory();
+ 
+         let dormant = DormantMode::Normal;
+ 
+@@ -2313,7 +2326,9 @@ impl<R: Runtime> TorClient<R> {
+     /// `create_onion_service()` using one [`TorClientConfig`],
+     /// but launch it using a `TorClient` generated from a different `TorClientConfig`.
+     // TODO #2249: Look into this behaviour more, and possibly error if there is a different config.
+-    #[cfg(feature = "onion-service-service")]
++    ///
++    /// Not available on WASM, where state is in memory, private to each running client.
++    #[cfg(all(feature = "onion-service-service", not(target_arch = "wasm32")))]
+     #[instrument(skip_all, level = "trace")]
+     pub fn create_onion_service(
+         config: &TorClientConfig,
+diff --git a/crates/tor-chanmgr/src/builder.rs b/crates/tor-chanmgr/src/builder.rs
+index 0cc30f56..391dec9a 100644
+--- a/crates/tor-chanmgr/src/builder.rs
++++ b/crates/tor-chanmgr/src/builder.rs
+@@ -196,7 +196,12 @@ where
+         use tor_rtcompat::SleepProviderExt;
+ 
+         // TODO: make this an option.  And make a better value.
+-        let delay = if target.chan_method().is_direct() {
++        let delay = if cfg!(target_arch = "wasm32") {
++            // In a browser there are no direct connections: the runtime dials a
++            // bridge through Snowflake, and waiting for a volunteer proxy can
++            // take much longer than a TCP handshake.
++            std::time::Duration::new(60, 0)
++        } else if target.chan_method().is_direct() {
+             std::time::Duration::new(5, 0)
+         } else {
+             std::time::Duration::new(10, 0)
+diff --git a/crates/tor-guardmgr/src/guard.rs b/crates/tor-guardmgr/src/guard.rs
+index c3cd8bfd..67e84c3c 100644
+--- a/crates/tor-guardmgr/src/guard.rs
++++ b/crates/tor-guardmgr/src/guard.rs
+@@ -894,7 +894,11 @@ enum GuardDisabled {
+ ///
+ /// `is_primary should be true if the guard is primary.
+ fn retry_schedule(is_primary: bool) -> RetryDelay {
+-    let minimum = if is_primary {
++    let minimum = if cfg!(target_arch = "wasm32") {
++        // In a browser the only guard is a Snowflake bridge. There is no other
++        // guard to use meanwhile, and the next attempt gets another proxy.
++        Duration::from_secs(1)
++    } else if is_primary {
+         Duration::from_secs(30)
+     } else {
+         Duration::from_secs(150)
+diff --git a/crates/tor-hsservice/src/ipt_mgr.rs b/crates/tor-hsservice/src/ipt_mgr.rs
+index 06842dde..01015550 100644
+--- a/crates/tor-hsservice/src/ipt_mgr.rs
++++ b/crates/tor-hsservice/src/ipt_mgr.rs
+@@ -1358,6 +1358,27 @@ impl<R: Runtime, M: Mockable<R>> IptManager<R, M> {
+ 
+         // IPT replay logs
+ 
++        #[cfg(target_arch = "wasm32")]
++        for leaf in self.imm.replay_log_dir.leaf_names() {
++            match IptReplayLog::parse_log_leafname(OsStr::new(&leaf)) {
++                Ok(lid) if all_ipts.contains(&lid) => continue,
++                _ => trace!(leaf, "deleting replay log for old IPT"),
++            }
++            self.imm.replay_log_dir.remove(&leaf);
++        }
++
++        #[cfg(not(target_arch = "wasm32"))]
++        self.expire_old_replay_log_files(&all_ipts)?;
++
++        Ok(())
++    }
++
++    /// Delete replay log files that don't belong to any of `all_ipts`
++    #[cfg(not(target_arch = "wasm32"))]
++    fn expire_old_replay_log_files(
++        &self,
++        all_ipts: &HashSet<&IptLocalId>,
++    ) -> Result<(), StateExpiryError> {
+         let handle_rl_err = |operation, path: &Path| {
+             let path = path.to_owned();
+             move |source| StateExpiryError::ReplayLog {
+diff --git a/crates/tor-hsservice/src/publish.rs b/crates/tor-hsservice/src/publish.rs
+index 25aaedff..af4683f9 100644
+--- a/crates/tor-hsservice/src/publish.rs
++++ b/crates/tor-hsservice/src/publish.rs
+@@ -173,7 +173,7 @@ mod test {
+ 
+     use async_trait::async_trait;
+     use fs_mistrust::Mistrust;
+-    use futures::{AsyncRead, AsyncWrite};
++    use futures::{AsyncRead, AsyncWrite, FutureExt as _};
+     use tempfile::{TempDir, tempdir};
+     use test_temp_dir::test_temp_dir;
+ 
+@@ -479,8 +479,8 @@ mod test {
+         expect_errors: bool,
+     ) {
+         runtime.clone().block_on(async move {
+-            let netdir_provider: Arc<dyn NetDirProvider> =
+-                Arc::new(TestNetDirProvider::from(netdir));
++            let test_netdir_provider = Arc::new(TestNetDirProvider::from(netdir.clone()));
++            let netdir_provider: Arc<dyn NetDirProvider> = test_netdir_provider.clone();
+             let publish_count = Default::default();
+             let circpool = MockReactorState {
+                 publish_count: Arc::clone(&publish_count),
+@@ -560,6 +560,23 @@ mod test {
+             }
+             assert!(status.current_problem().is_none());
+ 
++            if !expect_errors {
++                // A new consensus with the same HsDirs schedules an upload, which is rate-limited.
++                // Once the limit expires there is nothing to upload, and the status must recover.
++                test_netdir_provider.set_netdir_and_notify(netdir).await;
++                runtime.progress_until_stalled().await;
++                runtime.advance_by(Duration::from_secs(61)).await;
++                runtime.progress_until_stalled().await;
++
++                assert_eq!(publish_count.load(Ordering::SeqCst), initial_publish_count);
++                let mut status = None;
++                while let Some(Some(s)) = status_rx.next().now_or_never() {
++                    status = Some(s);
++                }
++                let status = status.unwrap().publisher_status();
++                assert_eq!(State::DegradedUnreachable, status.state());
++            }
++
+             if republish_count > 0 {
+                 /// The latest time the descriptor can be republished.
+                 const MAX_TIMEOUT: Duration = Duration::from_secs(60 * 120);
+diff --git a/crates/tor-hsservice/src/publish/reactor.rs b/crates/tor-hsservice/src/publish/reactor.rs
+index 2bca0e18..fa857ea4 100644
+--- a/crates/tor-hsservice/src/publish/reactor.rs
++++ b/crates/tor-hsservice/src/publish/reactor.rs
+@@ -832,6 +832,12 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 if should_upload == PublishStatus::UploadScheduled {
+                     self.update_publish_status_unless_waiting(PublishStatus::Idle).await?;
+                     self.upload_all().await?;
++
++                    // Scheduling the upload set our status to Bootstrapping. If there was nothing
++                    // to upload, no upload result will arrive to replace it, so do that now.
++                    if self.is_fully_published() {
++                        self.upload_result_to_svc_status()?;
++                    }
+                 }
+             }
+             update_tp_pow_seed = self.update_from_pow_manager_rx.next().fuse() => {
+@@ -1295,6 +1301,20 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+             .for_each(|tp| tp.mark_all_dirty());
+     }
+ 
++    /// Return `true` if every HsDir of every time period has our latest descriptor.
++    fn is_fully_published(&self) -> bool {
++        let inner = self.inner.lock().expect("poisoned lock");
++
++        inner.netdir.is_some()
++            && !inner.time_periods.is_empty()
++            && self.status() != PublishStatus::AwaitingIpts
++            && inner
++                .time_periods
++                .iter()
++                .flat_map(|tp| &tp.hs_dirs)
++                .all(|(_relay_id, status)| *status == DescriptorStatus::Clean)
++    }
++
+     /// Mark the descriptor dirty for the specified time period.
+     ///
+     /// Returns `true` if the specified period is still relevant, and `false` otherwise.
+@@ -1389,8 +1409,9 @@ impl<R: Runtime, M: Mockable> Reactor<R, M> {
+                 .collect::<Vec<_>>();
+ 
+             if hs_dirs.is_empty() {
+-                trace!("the descriptor is clean for all HSDirs. Nothing to do");
+-                return Ok(());
++                // The other time period may still have HsDirs that need an upload.
++                trace!("the descriptor is clean for all HSDirs of this time period");
++                continue;
+             }
+ 
+             let time_period = period_ctx.params.time_period();
+diff --git a/crates/tor-hsservice/src/replay.rs b/crates/tor-hsservice/src/replay.rs
+index 852f0888..0a5b7228 100644
+--- a/crates/tor-hsservice/src/replay.rs
++++ b/crates/tor-hsservice/src/replay.rs
+@@ -91,6 +91,7 @@ pub(crate) trait ReplayLogType {
+ /// Persistent state file, and associated data
+ ///
+ /// Stored as `ReplayLog.file`.
++#[cfg(not(target_arch = "wasm32"))]
+ #[derive(Debug)]
+ pub(crate) struct PersistFile {
+     /// A file logging fingerprints of the messages we have seen.
+@@ -109,6 +110,20 @@ pub(crate) struct PersistFile {
+     lock: Arc<LockFileGuard>,
+ }
+ 
++/// In-memory replay log "file": there is no filesystem on WASM
++///
++/// Stored as `ReplayLog.file`.
++/// Lets a service that is relaunched in the same page find its old replay logs,
++/// just like it finds its old introduction point keys.
++#[cfg(target_arch = "wasm32")]
++#[derive(Debug)]
++pub(crate) struct PersistFile {
++    /// Where the log is stored (also holds the lock)
++    dir: InstanceRawSubdir,
++    /// Name of the log within `dir`
++    leaf: String,
++}
++
+ /// Replay log files have a `.bin` suffix.
+ ///
+ /// The name of the file is determined by [`ReplayLogType::format_filename`].
+@@ -138,6 +153,7 @@ impl<T: ReplayLogType> ReplayLog<T> {
+     /// It is the caller's responsibility to make sure that there are never two
+     /// `ReplayLogs` open at once for the same path, or for two paths that
+     /// resolve to the same file.
++    #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) fn new_logged(
+         dir: &InstanceRawSubdir,
+         name: &T::Name,
+@@ -152,7 +168,32 @@ impl<T: ReplayLogType> ReplayLog<T> {
+         })
+     }
+ 
++    /// Create a ReplayLog backed by the in-memory `dir`
++    ///
++    /// Like the filesystem version, but there is no magic number and no partial write.
++    #[cfg(target_arch = "wasm32")]
++    #[allow(clippy::unnecessary_wraps)] // signature must match the filesystem version
++    pub(crate) fn new_logged(
++        dir: &InstanceRawSubdir,
++        name: &T::Name,
++    ) -> Result<Self, OpenReplayLogError> {
++        let leaf = T::format_filename(name);
++        let mut seen = data::Filter::new();
++        for msg in dir.read(&leaf).as_chunks::<OUTPUT_LEN>().0 {
++            let _ = seen.test_and_add(msg); // ignore error.
++        }
++        // Create it, so that expiry finds it even if it is never used.
++        dir.append(&leaf, &[]);
++        let dir = dir.clone();
++        Ok(Self {
++            seen,
++            file: Some(PersistFile { dir, leaf }),
++            replay_log_type: PhantomData,
++        })
++    }
++
+     /// Inner function for `new_logged`, with reified arguments and raw error type
++    #[cfg(not(target_arch = "wasm32"))]
+     fn new_logged_inner(path: impl AsRef<Path>, lock: Arc<LockFileGuard>) -> io::Result<Self> {
+         let mut file = {
+             let mut options = OpenOptions::new();
+@@ -218,6 +259,7 @@ impl<T: ReplayLogType> ReplayLog<T> {
+     ///
+     /// `current_len` should have come from `file.metadata()`.
+     // If the file's length is not an even multiple of MESSAGE_LEN after the MAGIC, truncate it.
++    #[cfg(not(target_arch = "wasm32"))]
+     fn truncate_to_multiple(file: &mut File, current_len: u64) -> io::Result<()> {
+         let excess = (current_len - T::MAGIC.len() as u64) % (OUTPUT_LEN as u64);
+         if excess != 0 {
+@@ -236,6 +278,11 @@ impl<T: ReplayLogType> ReplayLog<T> {
+     pub(crate) fn check_for_replay(&mut self, message: &T::Message) -> Result<(), ReplayError> {
+         let h = T::transform_message(message);
+         self.seen.test_and_add(&h)?;
++        #[cfg(target_arch = "wasm32")]
++        if let Some(f) = self.file.as_mut() {
++            f.dir.append(&f.leaf, &h);
++        }
++        #[cfg(not(target_arch = "wasm32"))]
+         if let Some(f) = self.file.as_mut() {
+             (|| {
+                 // If write_all fails, it might have written part of the data;
+@@ -279,6 +326,7 @@ impl<T: ReplayLogType> ReplayLog<T> {
+ 
+     /// Flush any buffered data to disk.
+     #[allow(dead_code)] // TODO #1208
++    #[cfg(not(target_arch = "wasm32"))]
+     pub(crate) fn flush(&mut self) -> Result<(), io::Error> {
+         if let Some(f) = self.file.as_mut() {
+             f.file.flush()?;
+diff --git a/crates/tor-persist/src/lib.rs b/crates/tor-persist/src/lib.rs
+index ea9ab7fc..7fc86c0b 100644
+--- a/crates/tor-persist/src/lib.rs
++++ b/crates/tor-persist/src/lib.rs
+@@ -62,8 +62,14 @@ pub mod slug;
+ #[cfg(feature = "testing")]
+ mod testing;
+ 
+-#[cfg(feature = "state-dir")]
++#[cfg(all(feature = "state-dir", not(target_arch = "wasm32")))]
+ pub mod state_dir;
++#[cfg(all(feature = "state-dir", target_arch = "wasm32"))]
++#[path = "state_dir_mem.rs"]
++pub mod state_dir;
++// Not used outside WASM, but its tests run everywhere.
++#[cfg(all(feature = "state-dir", test, not(target_arch = "wasm32")))]
++mod state_dir_mem;
+ 
+ use serde::{Deserialize, Serialize, de::DeserializeOwned};
+ use std::sync::Arc;
+diff --git a/crates/tor-persist/src/state_dir_mem.rs b/crates/tor-persist/src/state_dir_mem.rs
+new file mode 100644
+index 00000000..69a181aa
+--- /dev/null
++++ b/crates/tor-persist/src/state_dir_mem.rs
+@@ -0,0 +1,319 @@
++//! In-memory replacement for [`state_dir`](crate::state_dir), for WASM
++//!
++//! `wasm32-unknown-unknown` has no filesystem: every `std::fs` call fails.
++//! This module offers the part of the `state_dir` API that onion services use,
++//! and keeps the data in memory. On WASM it is exported as `state_dir`.
++//!
++//! State lasts as long as some clone of the [`StateDirectory`] does,
++//! so a service that is stopped and relaunched finds its old state,
++//! including its replay logs. Nothing survives a page reload.
++//!
++//! Instance expiry (`purge_instances`) is not provided.
++
++use std::collections::{BTreeMap, HashSet};
++use std::fmt::{self, Display};
++use std::marker::PhantomData;
++use std::path::PathBuf;
++use std::sync::{Arc, Mutex, MutexGuard};
++
++use serde::{Serialize, de::DeserializeOwned};
++
++use crate::Error;
++use crate::err::{Action, ErrorSource, Resource};
++use crate::slug::{SlugRef, TryIntoSlug};
++
++/// [`Result`](std::result::Result) throwing a [`state_dir_mem::Error`](Error)
++pub type Result<T> = std::result::Result<T, Error>;
++
++/// Everything stored in one [`StateDirectory`]
++#[derive(Debug, Default)]
++struct Contents {
++    /// File contents, by `KIND/IDENTITY/...` path
++    files: BTreeMap<String, Vec<u8>>,
++    /// `KIND/IDENTITY` paths of the instances that are currently locked
++    locked: HashSet<String>,
++}
++
++/// Shared access to the [`Contents`]
++#[derive(Debug, Clone, Default)]
++struct Shared(Arc<Mutex<Contents>>);
++
++impl Shared {
++    /// Lock the contents
++    fn lock(&self) -> MutexGuard<'_, Contents> {
++        self.0.lock().expect("poisoned lock")
++    }
++}
++
++/// An in-memory state directory
++#[derive(Debug, Clone, Default)]
++pub struct StateDirectory {
++    /// The data
++    shared: Shared,
++}
++
++/// An instance of a facility that wants to save persistent state
++///
++/// See `state_dir::InstanceIdentity` on platforms with a filesystem.
++pub trait InstanceIdentity {
++    /// Return the kind.  For example `hss` for a Tor Hidden Service.
++    fn kind() -> &'static str;
++
++    /// Obtain identity
++    fn write_identity(&self, f: &mut fmt::Formatter) -> fmt::Result;
++}
++
++/// Objects that co-own a lock on an instance
++pub trait ContainsInstanceStateGuard {
++    /// Obtain a raw clone of the underlying lock
++    fn raw_lock_guard(&self) -> Arc<LockFileGuard>;
++}
++
++/// Exclusive access to an instance; unlocks it when dropped
++#[derive(Debug)]
++pub struct LockFileGuard {
++    /// The data
++    shared: Shared,
++    /// `KIND/IDENTITY`
++    instance: String,
++}
++
++impl Drop for LockFileGuard {
++    fn drop(&mut self) {
++        self.shared.lock().locked.remove(&self.instance);
++    }
++}
++
++impl StateDirectory {
++    /// Create a new, empty, in-memory state directory
++    pub fn new_in_memory() -> Self {
++        Self::default()
++    }
++
++    /// Acquires (creates and locks) a storage for an instance
++    pub fn acquire_instance<I: InstanceIdentity>(
++        &self,
++        identity: &I,
++    ) -> Result<InstanceStateHandle> {
++        /// Adapter to format an identity
++        struct IdDisplay<'i, I>(&'i I);
++        impl<I: InstanceIdentity> Display for IdDisplay<'_, I> {
++            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++                self.0.write_identity(f)
++            }
++        }
++
++        let id = IdDisplay(identity).to_string();
++        let handle_err = |action, source: ErrorSource| {
++            let resource = Resource::InstanceState {
++                state_dir: PathBuf::from("(memory)"),
++                kind: I::kind().to_string(),
++                identity: id.clone(),
++            };
++            Error::new(source, action, resource)
++        };
++        let kind = SlugRef::new(I::kind()).map_err(|e| handle_err(Action::Initializing, e.into()))?;
++        let id_slug = SlugRef::new(&id).map_err(|e| handle_err(Action::Initializing, e.into()))?;
++
++        let instance = format!("{kind}/{id_slug}");
++        if !self.shared.lock().locked.insert(instance.clone()) {
++            return Err(handle_err(Action::Locking, ErrorSource::AlreadyLocked));
++        }
++        Ok(InstanceStateHandle {
++            guard: Arc::new(LockFileGuard {
++                shared: self.shared.clone(),
++                instance,
++            }),
++        })
++    }
++}
++
++/// State or cache for one instance; holds the instance's lock
++#[derive(Debug, Clone)]
++pub struct InstanceStateHandle {
++    /// The lock, which also tells us the instance path
++    guard: Arc<LockFileGuard>,
++}
++
++impl InstanceStateHandle {
++    /// Obtain a [`StorageHandle`], usable for storing/retrieving a `T`
++    pub fn storage_handle<T>(&self, key: &(impl TryIntoSlug + ?Sized)) -> Result<StorageHandle<T>> {
++        let key = key.try_into_slug()?;
++        Ok(StorageHandle {
++            path: format!("{}/{key}.json", self.guard.instance),
++            marker: PhantomData,
++            guard: self.guard.clone(),
++        })
++    }
++
++    /// Obtain a raw subdirectory, for named blobs of bytes
++    pub fn raw_subdir(&self, key: &(impl TryIntoSlug + ?Sized)) -> Result<InstanceRawSubdir> {
++        let key = key.try_into_slug()?;
++        Ok(InstanceRawSubdir {
++            prefix: format!("{}/{key}/", self.guard.instance),
++            guard: self.guard.clone(),
++        })
++    }
++}
++
++/// A place in the state of a specific instance, holding one `T`
++#[derive(Debug)] // not Clone, to match state_dir::StorageHandle
++pub struct StorageHandle<T> {
++    /// Where the data is, in `Contents::files`
++    path: String,
++    /// We load and store `T`s
++    marker: PhantomData<fn(T) -> T>,
++    /// The lock, and the data
++    guard: Arc<LockFileGuard>,
++}
++
++impl<T: Serialize + DeserializeOwned> StorageHandle<T> {
++    /// Load this persistent state; `None` means it is not currently stored
++    pub fn load(&self) -> Result<Option<T>> {
++        let contents = self.guard.shared.lock();
++        let Some(data) = contents.files.get(&self.path) else {
++            return Ok(None);
++        };
++        serde_json::from_slice(data).map_err(|e| self.err(Action::Loading, e))
++    }
++
++    /// Store this persistent state
++    pub fn store(&mut self, v: &T) -> Result<()> {
++        let data = serde_json::to_vec(v).map_err(|e| self.err(Action::Storing, e))?;
++        self.guard.shared.lock().files.insert(self.path.clone(), data);
++        Ok(())
++    }
++
++    /// Delete this persistent state
++    pub fn delete(&mut self) -> Result<()> {
++        self.guard.shared.lock().files.remove(&self.path);
++        Ok(())
++    }
++
++    /// Make an error about this storage
++    fn err(&self, action: Action, source: serde_json::Error) -> Error {
++        let key = self.path.clone();
++        Error::new(source, action, Resource::Memory { key })
++    }
++}
++
++/// Named blobs of bytes belonging to an instance
++#[derive(Debug, Clone)]
++pub struct InstanceRawSubdir {
++    /// `KIND/IDENTITY/KEY/`
++    prefix: String,
++    /// The lock, and the data
++    guard: Arc<LockFileGuard>,
++}
++
++impl InstanceRawSubdir {
++    /// Return the contents of `leaf`, or nothing if it does not exist
++    pub fn read(&self, leaf: &str) -> Vec<u8> {
++        let path = format!("{}{leaf}", self.prefix);
++        let contents = self.guard.shared.lock();
++        contents.files.get(&path).cloned().unwrap_or_default()
++    }
++
++    /// Add `data` to the end of `leaf`, creating it if necessary
++    pub fn append(&self, leaf: &str, data: &[u8]) {
++        let path = format!("{}{leaf}", self.prefix);
++        let mut contents = self.guard.shared.lock();
++        contents.files.entry(path).or_default().extend_from_slice(data);
++    }
++
++    /// Delete `leaf`, if it exists
++    pub fn remove(&self, leaf: &str) {
++        let path = format!("{}{leaf}", self.prefix);
++        self.guard.shared.lock().files.remove(&path);
++    }
++
++    /// List the names of everything in this subdirectory
++    pub fn leaf_names(&self) -> Vec<String> {
++        let contents = self.guard.shared.lock();
++        contents
++            .files
++            .range(self.prefix.clone()..)
++            .map_while(|(path, _)| path.strip_prefix(&self.prefix))
++            .map(str::to_owned)
++            .collect()
++    }
++}
++
++/// Implement `ContainsInstanceStateGuard` for a type with a `guard` field
++macro_rules! impl_contains_guard { { $ty:ident $( < $t:ident > )? } => {
++    impl $( < $t > )? ContainsInstanceStateGuard for $ty $( < $t > )? {
++        fn raw_lock_guard(&self) -> Arc<LockFileGuard> {
++            self.guard.clone()
++        }
++    }
++} }
++impl_contains_guard!(InstanceStateHandle);
++impl_contains_guard!(StorageHandle<T>);
++impl_contains_guard!(InstanceRawSubdir);
++
++#[cfg(test)]
++mod test {
++    #![allow(clippy::unwrap_used)]
++    use super::*;
++
++    /// Test instance identity
++    struct Garlic(&'static str);
++    impl InstanceIdentity for Garlic {
++        fn kind() -> &'static str {
++            "garlic"
++        }
++        fn write_identity(&self, f: &mut fmt::Formatter) -> fmt::Result {
++            write!(f, "{}", self.0)
++        }
++    }
++
++    #[test]
++    fn locking() {
++        let sd = StateDirectory::new_in_memory();
++        let a = sd.acquire_instance(&Garlic("a")).unwrap();
++        let sub = a.raw_subdir("raw").unwrap();
++        let locked = |sd: &StateDirectory| {
++            let e = sd.clone().acquire_instance(&Garlic("a")).unwrap_err();
++            matches!(e.source(), ErrorSource::AlreadyLocked)
++        };
++        assert!(locked(&sd));
++        let _other = sd.acquire_instance(&Garlic("b")).unwrap();
++        drop(a);
++        assert!(locked(&sd)); // `sub` still holds it
++        drop(sub);
++        sd.acquire_instance(&Garlic("a")).unwrap();
++    }
++
++    #[test]
++    fn data_outlives_handles() {
++        let sd = StateDirectory::new_in_memory();
++        {
++            let inst = sd.acquire_instance(&Garlic("a")).unwrap();
++            let mut h = inst.storage_handle::<u32>("num").unwrap();
++            assert_eq!(h.load().unwrap(), None);
++            h.store(&42).unwrap();
++            let sub = inst.raw_subdir("raw").unwrap();
++            sub.append("x.bin", b"ab");
++            sub.append("x.bin", b"cd");
++            sub.append("y.bin", b"z");
++            inst.raw_subdir("raw2").unwrap().append("w.bin", b"w");
++        }
++        let inst = sd.acquire_instance(&Garlic("a")).unwrap();
++        let mut h = inst.storage_handle::<u32>("num").unwrap();
++        assert_eq!(h.load().unwrap(), Some(42));
++        h.delete().unwrap();
++        assert_eq!(h.load().unwrap(), None);
++        let sub = inst.raw_subdir("raw").unwrap();
++        assert_eq!(sub.read("x.bin"), b"abcd");
++        assert_eq!(sub.leaf_names(), ["x.bin", "y.bin"]);
++        sub.remove("x.bin");
++        assert_eq!(sub.leaf_names(), ["y.bin"]);
++        assert_eq!(sub.read("x.bin"), b"");
++    }
++
++    #[test]
++    fn bad_identity() {
++        let sd = StateDirectory::new_in_memory();
++        assert!(sd.acquire_instance(&Garlic("a/b")).is_err());
++    }
++}

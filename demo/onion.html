@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- if a link in a viewed page is ever missed, this stops the frame from following it outside tor. -->
+<meta http-equiv="content-security-policy" content="frame-src 'self'">
+<meta name="referrer" content="no-referrer">
+<title>open an onion site</title>
+<style>
+  /* colors from kitaaura.com */
+  :root { color-scheme: light dark; --bg: #fbf8f9; --fg: #1d1a1c; --dim: #6b6267; --line: #d9cfd4; --pink: #b8326a; --red: #c01826; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141214; --fg: #ece6e9; --dim: #a0969c; --line: #3a3337; --pink: #ff8fbd; --red: #ff6b74; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 15px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+  form { display: flex; flex-wrap: wrap; gap: .5rem; padding: .75rem 1.25rem .25rem; }
+  input, button { font: inherit; color: inherit; background: none; border: 1px solid var(--dim); min-height: 2.5rem; }
+  input { flex: 1 1 16rem; min-width: 0; padding: .35rem .6rem; }
+  input::placeholder { color: var(--dim); opacity: 1; }
+  button { padding: .35rem .8rem; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--pink); color: var(--pink); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+  p { margin: .5rem 0; }
+  #lines { padding: 0 1.25rem .5rem; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  #lines p { margin: .1rem 0; }
+  .dim { color: var(--dim); }
+  .error { color: var(--red); }
+  #about { width: 100%; max-width: 44rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+  /* pages that set no background expect a white one. */
+  iframe { flex: 1; width: 100%; border: 0; background: #fff; color-scheme: light; }
+  /* kept in the layout while empty: some browsers do not load hidden frames. */
+  iframe.empty { flex: none; height: 0; }
+</style>
+</head>
+<body>
+<form id="bar">
+  <button type="button" id="back" disabled>back</button>
+  <button type="button" id="reload" disabled>reload</button>
+  <input id="address" type="text" inputmode="url" aria-label="onion address" placeholder="paste an onion address" autocomplete="off" autocapitalize="none" spellcheck="false">
+  <button id="open">open</button>
+  <button type="button" id="stop" hidden>stop</button>
+</form>
+<div id="lines">
+  <p id="status" role="status" class="dim">not connected to tor yet. it connects when you open an address</p>
+  <p id="error" class="error" role="alert" hidden></p>
+</div>
+
+<main id="about">
+  <h1>open an onion site</h1>
+  <p>pages load through tor, which runs inside this tab. no server in between sees what you open.</p>
+  <p>scripts and cookies are off, so you cannot log in, and sites that need scripts will not work.</p>
+  <p><strong>this is not tor browser.</strong> it hides your ip address from the site, but the addresses you open can stay in this browser's history, and a site can still learn some things about your browser. if being identified could hurt you, use tor browser.</p>
+</main>
+<iframe id="page" class="empty" title="the open page" sandbox="allow-same-origin allow-forms" referrerpolicy="no-referrer"></iframe>
+
+<script type="module">
+import { createClient } from '../js/src/index.js';
+import { createViewer, parseAddress } from '../js/src/viewer.js';
+
+const $ = (id) => document.getElementById(id);
+const TITLE = document.title;
+let viewer = null; // promise, from the first open on
+let opened = 0; // pages shown since then
+
+const say = (text) => { $('status').textContent = text; };
+const fail = (e) => {
+  $('error').textContent = e ? (e.message ?? String(e)) : '';
+  $('error').hidden = !e;
+};
+const short = (url) => url.host.replace(/([a-z2-7]{8})[a-z2-7]{42}([a-z2-7]{6}\.onion)/, '$1…$2');
+const loading = (on) => { $('stop').hidden = !on; $('open').hidden = on; };
+
+function changed({ type, url, title, seconds }) {
+  if (type === 'loading') {
+    say(`loading ${short(url)}${opened ? '' : '. the first page can take a minute'}`);
+    loading(true);
+    return;
+  }
+  if (type === 'retrying') {
+    say(`${short(url)} is not answering yet. still trying`);
+    return;
+  }
+  if (type === 'showing') {
+    $('about').hidden = true;
+    $('page').classList.remove('empty');
+    return;
+  }
+  if (type === 'leaving') {
+    say(`this page goes to ${short(url)} in ${seconds} s. press stop to stay`);
+    loading(true);
+    return;
+  }
+  opened++;
+  loading(false);
+  if (type === 'failed') say('this page is not shown. the reason is below');
+  else say(url.hostname.endsWith('.onion') ? 'loaded through tor' : 'loaded through tor. this is not an onion site');
+  $('address').value = url.href;
+  document.title = (type === 'loaded' && title) || url.host;
+  $('back').disabled = opened < 2;
+  $('reload').disabled = false;
+}
+
+const transport = new URLSearchParams(location.search).get('transport') ?? 'webrtc';
+const start = () => createViewer({
+  frame: $('page'), connect: () => createClient({ transport }), worker: 'onion-sw.js', scope: 'view/', onChange: changed,
+});
+
+$('bar').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  fail();
+  let url;
+  try { url = parseAddress($('address').value); } catch (err) { fail(err); $('address').focus(); return; }
+  try {
+    if (!viewer) { say('connecting to tor'); viewer = start(); }
+    $('open').disabled = true;
+    await (await viewer).open(url);
+  } catch (err) {
+    if (!opened) { viewer = null; say('not connected to tor'); }
+    fail(err);
+  }
+  $('open').disabled = false;
+});
+$('back').addEventListener('click', () => history.back());
+$('reload').addEventListener('click', async () => (await viewer).reload());
+$('stop').addEventListener('click', async () => { (await viewer).stop(); loading(false); say('stopped'); });
+
+// links opened in a new tab arrive here. any site can link here too, so wait for the button.
+function fromHash() {
+  if (location.hash.length > 1) $('address').value = location.hash.slice(1);
+}
+addEventListener('hashchange', fromHash);
+fromHash();
+</script>
+</body>
+</html>

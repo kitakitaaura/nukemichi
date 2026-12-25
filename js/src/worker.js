@@ -9,6 +9,7 @@ import {
 
 let engine = null;
 const aborts = new Map();
+const services = new Map(); // hosted onion services, by the id of their host call
 let rtcSeq = 0;
 const rtcWaiters = new Map();
 
@@ -55,6 +56,19 @@ const ops = {
     portToWritableSink(w.port1, sock.writable);
     reply(id, { readPort: r.port2, writePort: w.port2 }, [r.port2, w.port2]);
   },
+  async host(id, { key, port }) {
+    const service = engine.host(key, port, (sock) => {
+      const r = new MessageChannel();
+      const w = new MessageChannel();
+      pipeReadableToPort(sock.readable, r.port1);
+      portToWritableSink(w.port1, sock.writable);
+      postMessage({ stream: { service: id, readPort: r.port2, writePort: w.port2 } }, [r.port2, w.port2]);
+    });
+    services.set(id, service);
+    reply(id, { address: service.address });
+  },
+  async hostStatus(id, { service }) { reply(id, services.get(service)?.status ?? 'Stopped'); },
+  async hostClose(id, { service }) { services.get(service)?.free(); services.delete(service); reply(id); },
   async abort(id, { target }) { aborts.get(target)?.abort(); reply(id); },
   async stats(id) { reply(id, { ...engine.stats(), status: engine.status() }); },
   async close(id) { await engine?.close(); engine = null; reply(id); },

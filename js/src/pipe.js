@@ -3,6 +3,9 @@ import { sendInPieces } from './ports.js';
 // byte-pipe helpers. a "socket" here is { readable, writable, close() }:
 // the shape the wasm runtime (jsproxystream) consumes.
 
+// the bridge sends a keepalive every 10 s, so a silent carrier is a dead one.
+const STALL_MS = 20_000;
+
 /**
  * Wrap a message-oriented channel (WebSocket or RTCDataChannel) as a socket.
  * `ch` must already be open and use binaryType 'arraybuffer'.
@@ -10,9 +13,18 @@ import { sendInPieces } from './ports.js';
 export function messageChannelSocket(ch, { highWater = 1 << 20, onClose } = {}) {
   let closed = false;
   let rctl;
+  let lastReceive = Date.now();
+  // not every dead carrier reports it: a proxy can stop relaying, and a laptop
+  // can wake up on another network.
+  const watchdog = setInterval(() => {
+    if (Date.now() - lastReceive < STALL_MS) return;
+    finish();
+    try { ch.close(); } catch {}
+  }, 5000);
   const finish = (err) => {
     if (closed) return;
     closed = true;
+    clearInterval(watchdog);
     try { err ? rctl.error(err) : rctl.close(); } catch {}
     onClose?.(err);
   };
@@ -22,6 +34,7 @@ export function messageChannelSocket(ch, { highWater = 1 << 20, onClose } = {}) 
   });
   ch.onmessage = (e) => {
     if (closed) return;
+    lastReceive = Date.now();
     const d = e.data;
     rctl.enqueue(d instanceof ArrayBuffer ? new Uint8Array(d) : new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
   };

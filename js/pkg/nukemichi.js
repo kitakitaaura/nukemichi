@@ -1,7 +1,7 @@
 /* @ts-self-types="./nukemichi.d.ts" */
 
 /**
- * Feed compressed chunks with `push`, collect output, then call `finish`.
+ * feed compressed chunks with `push`, collect output, then call `finish`.
  */
 export class BrotliDecoder {
     __destroy_into_raw() {
@@ -15,7 +15,7 @@ export class BrotliDecoder {
         wasm.__wbg_brotlidecoder_free(ptr, 0);
     }
     /**
-     * Finish the stream; errors if it was truncated.
+     * finish the stream; errors if it was truncated.
      * @returns {Uint8Array}
      */
     finish() {
@@ -34,7 +34,7 @@ export class BrotliDecoder {
         return this;
     }
     /**
-     * Decompress a chunk; returns whatever output is ready.
+     * decompress a chunk; returns whatever output is ready.
      * @param {Uint8Array | number[]} chunk
      * @returns {Uint8Array}
      */
@@ -51,6 +51,59 @@ export class BrotliDecoder {
     }
 }
 if (Symbol.dispose) BrotliDecoder.prototype[Symbol.dispose] = BrotliDecoder.prototype.free;
+
+/**
+ * a running onion service. `free()` stops it; streams that js already has
+ * stay open until js closes them.
+ */
+export class HostedService {
+    static __wrap(ptr) {
+        const obj = Object.create(HostedService.prototype);
+        obj.__wbg_ptr = ptr;
+        HostedServiceFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        HostedServiceFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_hostedservice_free(ptr, 0);
+    }
+    /**
+     * the `.onion` address, without a port.
+     * @returns {string | undefined}
+     */
+    get address() {
+        const ret = wasm.hostedservice_address(this.__wbg_ptr);
+        let v1;
+        if (ret[0] !== 0) {
+            v1 = getStringFromWasm0(ret[0], ret[1]);
+            wasm.__wbindgen_free_command_export(ret[0], ret[1] * 1, 1);
+        }
+        return v1;
+    }
+    /**
+     * arti's view of the service, as text (`Bootstrapping`, `Running`, ...).
+     * @returns {string}
+     */
+    get status() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.hostedservice_status(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free_command_export(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) HostedService.prototype[Symbol.dispose] = HostedService.prototype.free;
 
 export class IntoUnderlyingByteSource {
     __destroy_into_raw() {
@@ -176,7 +229,7 @@ export class IntoUnderlyingSource {
 if (Symbol.dispose) IntoUnderlyingSource.prototype[Symbol.dispose] = IntoUnderlyingSource.prototype.free;
 
 /**
- * Tor client for making HTTP requests through the Tor network
+ * tor client for making http requests through the tor network
  */
 export class TorClient {
     static __wrap(ptr) {
@@ -196,7 +249,7 @@ export class TorClient {
         wasm.__wbg_torclient_free(ptr, 0);
     }
     /**
-     * Arti's bootstrap status as text (for progress displays).
+     * arti's bootstrap status as text (for progress displays).
      * @returns {string}
      */
     bootstrapStatus() {
@@ -212,7 +265,7 @@ export class TorClient {
         }
     }
     /**
-     * Close the TorClient and release resources
+     * close the torclient and release resources
      * @returns {Promise<any>}
      */
     close() {
@@ -220,11 +273,11 @@ export class TorClient {
         return ret;
     }
     /**
-     * Open a raw TCP stream through Tor, optionally wrapped in TLS.
+     * open a raw tcp stream through tor, optionally wrapped in tls.
      *
-     * Resolves to `{ readable, writable }` (a `ReadableStream<Uint8Array>` and
-     * a `WritableStream<Uint8Array>`). With `tls`, the server certificate is
-     * checked against the Mozilla roots (webpki-roots) for `host`; there is no
+     * resolves to `{ readable, writable }` (a `ReadableStream<Uint8Array>` and
+     * a `WritableStream<Uint8Array>`). with `tls`, the server certificate is
+     * checked against the mozilla roots (webpki-roots) for `host`; there is no
      * way to turn that check off.
      * @param {string} host
      * @param {number} port
@@ -241,7 +294,7 @@ export class TorClient {
         return ret;
     }
     /**
-     * Bootstrap a client: `const client = await TorClient.create(options);`
+     * bootstrap a client: `const client = await TorClient.create(options);`
      * @param {TorClientOptions} options
      * @returns {Promise<any>}
      */
@@ -252,11 +305,11 @@ export class TorClient {
         return ret;
     }
     /**
-     * Make an HTTP fetch request through Tor
+     * make an http fetch request through tor
      *
-     * Returns a Promise that resolves to a standard browser `Response` object
-     * as soon as response headers are received. The body is a `ReadableStream`
-     * that reads from the Tor circuit on demand.
+     * returns a promise that resolves to a standard browser `Response` object
+     * as soon as response headers are received. the body is a `ReadableStream`
+     * that reads from the tor circuit on demand.
      * @param {string} url
      * @param {any} init
      * @returns {Promise<any>}
@@ -268,7 +321,29 @@ export class TorClient {
         return ret;
     }
     /**
-     * Wait until the client is ready for traffic (connection usable + valid directory).
+     * host an onion service from this page.
+     *
+     * `seed` is the 32-byte ed25519 secret key behind the address: the same
+     * seed always gives the same address, and whoever has it can take the
+     * address over. `on_stream` gets a `{ readable, writable }` pair for each
+     * connection to `port`.
+     * @param {Uint8Array | number[]} seed
+     * @param {number} port
+     * @param {Function} on_stream
+     * @returns {HostedService}
+     */
+    host(seed, port, on_stream) {
+        const val2 = +port;
+        const ptr0 = passArray8ToWasm0(seed, wasm.__wbindgen_malloc_command_export);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.torclient_host(this.__wbg_ptr, ptr0, len0, val2, on_stream);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return HostedService.__wrap(ret[0]);
+    }
+    /**
+     * wait until the client is ready for traffic (connection usable + valid directory).
      * @returns {Promise<any>}
      */
     ready() {
@@ -279,7 +354,7 @@ export class TorClient {
 if (Symbol.dispose) TorClient.prototype[Symbol.dispose] = TorClient.prototype.free;
 
 /**
- * Options for creating a TorClient
+ * options for creating a torclient
  */
 export class TorClientOptions {
     static __wrap(ptr) {
@@ -299,10 +374,10 @@ export class TorClientOptions {
         wasm.__wbg_torclientoptions_free(ptr, 0);
     }
     /**
-     * Create options with a connect function.
+     * create options with a connect function.
      *
-     * The connect function receives a target address string (e.g. "198.51.100.1:9001")
-     * and must return a Promise of `{ readable, writable, close() }` (WHATWG
+     * the connect function receives a target address string (e.g. "198.51.100.1:9001")
+     * and must return a promise of `{ readable, writable, close() }` (whatwg
      * byte streams; `js/src/snowflake.js` builds this function).
      * @param {Function} connect
      */
@@ -313,13 +388,13 @@ export class TorClientOptions {
         return this;
     }
     /**
-     * Set a callback that provides bootstrap.zip bytes for fast directory pre-population.
+     * set a callback that provides bootstrap.zip bytes for fast directory pre-population.
      *
-     * The callback should be `() => Promise<Uint8Array>` returning the
+     * the callback should be `() => Promise<Uint8Array>` returning the
      * bootstrap archive from a tor-js-gateway server — either raw zip bytes
      * or zstd-compressed (`bootstrap.zip.zst`); compression is auto-detected.
      *
-     * When set and storage has no cached consensus, the zip is parsed and the
+     * when set and storage has no cached consensus, the zip is parsed and the
      * directory cache is pre-populated before bootstrap begins.
      * @param {Function} callback
      * @returns {TorClientOptions}
@@ -330,12 +405,12 @@ export class TorClientOptions {
         return TorClientOptions.__wrap(ret);
     }
     /**
-     * Add a bridge reached through Snowflake.
+     * add a bridge reached through snowflake.
      *
      * `line` is `"<addr>:<port> <RSA fingerprint>"`, e.g. the built-in
-     * `"192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72"`. The address
+     * `"192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72"`. the address
      * is a placeholder that never hits the network: the runtime routes it to
-     * Snowflake, and the connect function is asked for a carrier with the
+     * snowflake, and the connect function is asked for a carrier with the
      * target `"snowflake:<addr>:<port>"`.
      * @param {string} line
      * @returns {TorClientOptions}
@@ -355,14 +430,14 @@ export class TorClientOptions {
         return TorClientOptions.__wrap(ret);
     }
     /**
-     * Set a custom storage implementation for persistent state.
+     * set a custom storage implementation for persistent state.
      *
-     * When set, the Tor client will persist guard selection and other state
+     * when set, the tor client will persist guard selection and other state
      * to this storage, allowing faster reconnection across page reloads.
      *
-     * If not set, in-memory storage is used (state lost on page reload).
+     * if not set, in-memory storage is used (state lost on page reload).
      *
-     * `storage` implements the TorStorage interface (see `js/src/storage.js`).
+     * `storage` implements the torstorage interface (see `js/src/storage.js`).
      * @param {TorStorage} storage
      * @returns {TorClientOptions}
      */
@@ -375,7 +450,7 @@ export class TorClientOptions {
 if (Symbol.dispose) TorClientOptions.prototype[Symbol.dispose] = TorClientOptions.prototype.free;
 
 /**
- * Set up the panic hook and logging. Call once before creating a TorClient.
+ * set up the panic hook and logging. call once before creating a torclient.
  *
  * `log_level` is "trace", "debug", "info", "warn" or "error" (default
  * "debug"); change it later with `setLogLevel()`.
@@ -391,9 +466,9 @@ export function init(log_level) {
 }
 
 /**
- * Set a callback function to receive log messages
+ * set a callback function to receive log messages
  *
- * The callback receives three arguments: (level: string, target: string, message: string)
+ * the callback receives three arguments: (level: string, target: string, message: string)
  * @param {Function} callback
  */
 export function setLogCallback(callback) {
@@ -401,9 +476,9 @@ export function setLogCallback(callback) {
 }
 
 /**
- * Dynamically update the minimum log level.
+ * dynamically update the minimum log level.
  *
- * Called from JS when the broadest requested level across all clients changes.
+ * called from js when the broadest requested level across all clients changes.
  * @param {string} level
  */
 export function setLogLevel(level) {
@@ -416,7 +491,7 @@ export function setLogLevel(level) {
 }
 
 /**
- * Snowflake counters: `[carriersOpened, carriersLost, redialFailures, bytesIn, bytesOut]`.
+ * snowflake counters: `[carriersOpened, carriersLost, redialFailures, bytesIn, bytesOut]`.
  * @returns {Float64Array}
  */
 export function snowflakeStats() {
@@ -940,17 +1015,17 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_generic_0000000000000001: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 1785, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 2182, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_476d87d8982f52e1___convert__closures_____invoke___wasm_bindgen_476d87d8982f52e1___JsValue______true_);
             return ret;
         },
         __wbindgen_generic_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 4531, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 5431, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_476d87d8982f52e1___convert__closures_____invoke___wasm_bindgen_476d87d8982f52e1___JsValue__core_37ee0ce0c4cd57d5___result__Result_____wasm_bindgen_476d87d8982f52e1___JsError___true_);
             return ret;
         },
         __wbindgen_generic_0000000000000003: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 1829, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [], shim_idx: 2226, ret: Unit, inner_ret: Some(Unit) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_476d87d8982f52e1___convert__closures_____invoke_______true_);
             return ret;
         },
@@ -1003,6 +1078,9 @@ const __wbindgen_enum_ReadableStreamType = ["bytes"];
 const BrotliDecoderFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_brotlidecoder_free(ptr, 1));
+const HostedServiceFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_hostedservice_free(ptr, 1));
 const IntoUnderlyingByteSourceFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_intounderlyingbytesource_free(ptr, 1));

@@ -25,7 +25,9 @@ export const BRIDGES = {
   },
 };
 
-export const BROKER = 'https://snowflake-broker.torproject.net/';
+/** The broker, and the CDN address Tor's built-in bridge lines use for it. */
+export const BROKERS = ['https://snowflake-broker.torproject.net/', 'https://1098762253.rsc.cdn77.org/'];
+let brokerIndex = 0; // moves on when a broker does not answer
 
 /** STUN servers from the built-in bridge lines. */
 export const ICE_SERVERS = [{
@@ -50,7 +52,7 @@ function bridgeByAddr(addr) {
  * Rendezvous with the broker and open a WebRTC data channel to a proxy.
  * Resolves to the open RTCDataChannel and its RTCPeerConnection.
  */
-export async function openDataChannel(fingerprint, { broker = BROKER, iceServers = ICE_SERVERS, log } = {}) {
+export async function openDataChannel(fingerprint, { iceServers = ICE_SERVERS, log } = {}) {
   const pc = new RTCPeerConnection({ iceServers });
   const dc = pc.createDataChannel(crypto.randomUUID(), { ordered: true });
   dc.binaryType = 'arraybuffer';
@@ -62,12 +64,20 @@ export async function openDataChannel(fingerprint, { broker = BROKER, iceServers
       pc.addEventListener('icegatheringstatechange', () => {
         if (pc.iceGatheringState === 'complete') resolve();
       });
-    }), 15000, 'ICE gathering').catch(() => {}); // use what we have
+    }), 5000, 'ICE gathering').catch(() => {}); // use what we have
     const offer = JSON.stringify({ type: 'offer', sdp: pc.localDescription.sdp });
     const body = '1.0\n' + JSON.stringify({ offer, nat: 'unknown', fingerprint });
     const t0 = performance.now();
-    const res = await withTimeout(fetch(broker + 'client', { method: 'POST', body }), 60000, 'broker poll');
-    const msg = await res.json();
+    const broker = BROKERS[brokerIndex % BROKERS.length];
+    let msg;
+    try {
+      // it answers within seconds, unless the network went away under the request.
+      const res = await fetch(broker + 'client', { method: 'POST', body, signal: AbortSignal.timeout(15000) });
+      msg = await res.json();
+    } catch (e) {
+      brokerIndex++;
+      throw new Error(`broker ${new URL(broker).host}: ${e.message}`);
+    }
     if (msg.error) throw new Error(`broker: ${msg.error}`);
     if (!msg.answer) throw new Error('broker: no answer');
     log?.('info', 'snowflake', `broker matched a proxy in ${Math.round(performance.now() - t0)} ms`);
@@ -78,7 +88,12 @@ export async function openDataChannel(fingerprint, { broker = BROKER, iceServers
       dc.onopen = () => resolve();
       dc.onerror = () => reject(new Error('data channel error'));
       dc.onclose = () => reject(new Error('data channel closed before open'));
-    }), 30000, 'data channel open');
+    }), 10000, 'data channel open'); // many proxies are unreachable: move on to the next
+    // when a proxy vanishes, the connection fails but the channel stays "open"
+    // and never fires close. say so, or the carrier is never replaced.
+    pc.addEventListener('connectionstatechange', () => {
+      if (pc.connectionState === 'failed') dc.dispatchEvent(new Event('close'));
+    });
     return { dc, pc };
   } catch (e) {
     pc.close();

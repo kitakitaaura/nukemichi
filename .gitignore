@@ -5,6 +5,7 @@ js/pkg/*
 !js/pkg/nukemichi_bg.wasm
 node_modules/
 target/
+/arti/
 anti-slop/
 *.tgz
 .DS_Store

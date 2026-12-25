@@ -45,8 +45,11 @@ impl Slot {
     }
 }
 
-/// failures where another exit may well succeed.
-fn exit_side(kind: ErrorKind) -> bool {
+/// failures to open a stream where another circuit may well succeed.
+///
+/// arti reports a circuit that died while the stream was opening as
+/// `BadApiUsage` ("Stream not connected").
+fn circuit_side(kind: ErrorKind) -> bool {
     matches!(
         kind,
         ErrorKind::RemoteNetworkTimeout
@@ -60,6 +63,7 @@ fn exit_side(kind: ErrorKind) -> bool {
             | ErrorKind::TorNetworkTimeout
             | ErrorKind::CircuitCollapse
             | ErrorKind::ExitTimeout
+            | ErrorKind::BadApiUsage
     )
 }
 
@@ -80,7 +84,7 @@ pub async fn open_stream(
             Err(e) => {
                 let kind = e.kind();
                 let err = JsTorError::connect_failed(&e);
-                if !exit_side(kind) || attempt == MAX_ATTEMPTS {
+                if !circuit_side(kind) || attempt == MAX_ATTEMPTS {
                     return Err(err);
                 }
                 warn!("stream to {host}:{port} failed ({kind:?}); retrying on a new circuit ({attempt}/{MAX_ATTEMPTS})");

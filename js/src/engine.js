@@ -91,6 +91,7 @@ export async function createEngine(o) {
     timings: { wasmMs: tWasm - t0, bootstrapMs: tBoot - tWasm, totalMs: tBoot - t0, carriers },
     fetch: async (url, init) => decodeResponse(await client.fetch(url, init ?? {})),
     connect: (host, port, opts = {}) => client.connect(host, port, !!opts.tls, opts),
+    host: (key, port, onStream) => client.host(key, port, onStream),
     status: () => client.bootstrapStatus(),
     stats: () => {
       const [carriersOpened, carriersLost, redialFailures, bytesIn, bytesOut] = snowflakeStats();

@@ -72,6 +72,47 @@ Options (`nukemichi.configure(opts)` before first use, or `createClient(opts)`):
 `fetch` and `connect` accept `anonOptions: { isolationKey }`: requests with
 different keys never share a circuit.
 
+## Host an onion service
+
+A page can also answer connections. `client.host()` publishes an onion service
+that is up while the page is open:
+
+```js
+import { createClient } from './js/src/index.js';
+import { serveHttp } from './js/src/http-server.js';
+
+const client = createClient();
+await client.ready();
+const site = await client.host({
+  key: crypto.getRandomValues(new Uint8Array(32)),
+  onStream: (stream) => serveHttp(stream, () => ({
+    status: 200, headers: { 'content-type': 'text/plain' }, body: new Blob(['hello\n']),
+  })),
+});
+console.log(site.address, await site.status());
+```
+
+The same key always gives the same address, and anyone who has the key can take
+the address over. `demo/host.html` serves a folder this way.
+
+## View onion sites
+
+`demo/onion.html` opens onion sites in a normal browser. A service worker
+answers every request a page makes by fetching it through Tor, and
+`js/src/viewer.js` rewrites the page's links to go through that worker.
+
+- **This is not Tor Browser.** It hides your IP address from the site, but the
+  addresses you open can stay in the browser's history, and a site can still
+  learn some things about your browser. If being identified could hurt you, use
+  Tor Browser.
+- Scripts and cookies are off, so logins and sites that need scripts do not
+  work. Never add `allow-scripts` to the frame's `sandbox`: a page could then
+  read the viewer's own page and connect without Tor.
+- The first page of a session usually takes 10 to 35 seconds. A site that is
+  slow to answer can take minutes.
+- Tested in Chromium only.
+- Proof of work for busy onion services is not supported.
+
 ## Build
 
 Needs Rust (stable, `wasm32-unknown-unknown` target), `wasm-pack`, `wasm-opt`
@@ -90,7 +131,9 @@ rustup target add wasm32-unknown-unknown
 npm run build
 ```
 
-This runs `wasm-pack` and writes `js/pkg/`, which the npm package ships.
+This runs `wasm-pack` and writes `js/pkg/`, which the npm package ships. The
+first build also downloads the pinned Arti source into `arti/` and applies
+`patches/arti-wasm.patch` to it (`scripts/arti.sh`).
 
 ## Demo
 
@@ -100,7 +143,8 @@ Serve the repository root with any static server:
 python3 -m http.server 8766
 ```
 
-Then open http://localhost:8766/demo/index.html.
+Then open http://localhost:8766/demo/index.html. `demo/onion.html` opens onion
+sites and `demo/host.html` hosts a folder as one.
 
 ## Tests and measurements
 
@@ -132,6 +176,8 @@ browser support) are in `docs/REPORT.md`.
   connection pool and retry (`conn.rs`), raw TCP (`tcp.rs`).
 - `js/src/`: the npm package. `index.js` (API), `worker.js`, `engine.js`,
   `snowflake.js` (broker rendezvous, carriers), `ports.js`, `storage.js`.
+  Hosting: `http-server.js`, `site.js`. Viewer: `viewer.js`, `rewrite.js`.
+- `patches/`, `scripts/`: the changes to Arti, and the build.
 - `demo/`, `bench/`, `docs/`.
 
 ## Licence

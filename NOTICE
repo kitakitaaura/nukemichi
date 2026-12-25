@@ -13,8 +13,10 @@ commit d9d9612d10d3775ff100b70e96a291718191d856.
   js/src/storage.js is adapted from tor-js src/storage/indexeddb.ts.
 
 Arti (https://gitlab.torproject.org/tpo/core/arti), MIT OR Apache-2.0,
-used unmodified from the voltrevo/arti fork (Arti 2.7.0 plus wasm storage
-and time fixes), pinned at 2527494a8961a7522a36f96d9c0048096f657c88.
+from the voltrevo/arti fork (Arti 2.7.0 plus wasm storage and time fixes),
+pinned at 2527494a8961a7522a36f96d9c0048096f657c88, with
+patches/arti-wasm.patch applied: onion services in wasm with their state kept
+in memory, and channel and guard retry times that suit Snowflake.
 
 The Snowflake protocol constants and framing follow the Snowflake client
 (https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/snowflake),

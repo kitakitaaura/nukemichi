@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>host a folder from this tab</title>
+<style>
+  /* colors from kitaaura.com */
+  :root { color-scheme: light dark; --bg: #fbf8f9; --fg: #1d1a1c; --dim: #6b6267; --line: #d9cfd4; --pink: #b8326a; --soft: #fbe3ec; --red: #c01826; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #141214; --fg: #ece6e9; --dim: #a0969c; --line: #3a3337; --pink: #ff8fbd; --soft: #3a2230; --red: #ff6b74; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 ui-monospace, Menlo, Consolas, monospace; }
+  main { max-width: 44rem; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  h1 { font-size: 1.35rem; margin: 0 0 .25rem; }
+  h2 { font-size: 1rem; margin: 2.5rem 0 .5rem; }
+  p { margin: .5rem 0; }
+  .dim { color: var(--dim); }
+  .error { color: var(--red); }
+  #drop { margin: 1.75rem 0; padding: 2.5rem 1.25rem; border: 1px dashed var(--dim); text-align: center; }
+  #drop.over { background: var(--soft); border-color: var(--pink); }
+  #drop.small { padding: 1rem 1.25rem; text-align: left; }
+  button { font: inherit; color: inherit; background: none; border: 1px solid var(--dim); padding: .35rem .8rem; min-height: 2.5rem; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--pink); color: var(--pink); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--pink); outline-offset: 2px; }
+  #address { display: block; margin: .5rem 0; font-size: 1.05rem; color: var(--pink); overflow-wrap: anywhere; user-select: all; }
+  #visits { margin: 0; padding: 0; list-style: none; }
+  #visits li { padding: .2rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+  <h1>host a folder from this tab</h1>
+  <p class="dim">people open it in Tor Browser. the site is up only while this tab is open.</p>
+
+  <p id="status" role="status">looking for a saved folder</p>
+  <p id="error" class="error" role="alert" hidden></p>
+
+  <section id="site" hidden>
+    <span id="address"></span>
+    <button id="copy">copy address</button>
+    <button id="remove">stop and remove files</button>
+    <p id="about" class="dim"></p>
+  </section>
+
+  <div id="drop" hidden>
+    <p id="dropText"></p>
+    <button id="choose">choose a folder</button>
+    <input type="file" id="input" webkitdirectory hidden>
+  </div>
+
+  <section id="requests" hidden>
+    <h2>requests</h2>
+    <p id="noVisits" class="dim">none yet. they show up here as people load pages.</p>
+    <ol id="visits"></ol>
+  </section>
+</main>
+
+<script type="module">
+import { createClient } from '../js/src/index.js';
+import { serveHttp } from '../js/src/http-server.js';
+import { SiteStore, filesFromDrop, filesFromInput, folderHandler } from '../js/src/site.js';
+
+const $ = (id) => document.getElementById(id);
+const store = new SiteStore();
+let site = null; // { root, files, bytes, hidden }
+let client = null;
+let service = null;
+let visitors = null; // AbortController that cuts every open connection
+let busy = false;
+let wasUp = false; // since the service last started
+
+const size = (n) => (n < 1e3 ? `${n} B` : n < 1e6 ? `${(n / 1e3).toFixed(1)} kB` : `${(n / 1e6).toFixed(1)} MB`);
+const say = (text) => { if ($('status').textContent !== text) $('status').textContent = text; };
+const fail = (what, e) => {
+  $('error').textContent = e ? `${what}: ${e.message ?? e}` : '';
+  $('error').hidden = !e;
+};
+
+function render() {
+  $('site').hidden = !service;
+  $('requests').hidden = !service;
+  $('drop').hidden = busy;
+  $('drop').classList.toggle('small', !!site);
+  $('dropText').textContent = site ? 'drop another folder here to replace the site. the address stays the same.' : 'drop a folder here';
+  $('remove').disabled = busy;
+  if (service) $('address').textContent = `http://${service.address}/`;
+  if (site) {
+    const hidden = site.hidden ? ` ${site.hidden} hidden files (names starting with a dot) were left out.` : '';
+    $('about').textContent = `${site.files} files, ${size(site.bytes)}.${hidden}`;
+  }
+}
+
+function visited({ method, path, status, bytes }) {
+  $('noVisits').hidden = true;
+  const li = document.createElement('li');
+  li.textContent = `${new Date().toLocaleTimeString()}  ${status} ${method} ${path}  ${size(bytes)}`;
+  $('visits').prepend(li);
+  while ($('visits').children.length > 100) $('visits').lastChild.remove();
+}
+
+async function start() {
+  say('connecting to tor');
+  const params = new URLSearchParams(location.search);
+  client ??= createClient({ transport: params.get('transport') ?? 'webrtc' });
+  try {
+    await client.ready();
+  } catch (e) {
+    client = null; // so that another try starts over
+    throw e;
+  }
+  const key = await store.key();
+  visitors = new AbortController();
+  wasUp = false;
+  const { signal } = visitors;
+  service = await client.host({
+    key,
+    onStream: (socket) => {
+      serveHttp(socket, (req) => folderHandler(site.root)(req), { onRequest: visited, signal })
+        .catch((e) => console.debug('connection ended early:', e));
+    },
+  });
+}
+
+// arti's states, in words.
+const STATES = [
+  [/^Running/, 'your site is up'],
+  [/^DegradedReachable/, 'your site is up, but some visitors may not reach it yet'],
+  [/^Bootstrapping/, 'announcing your address to tor. this can take a minute or two'],
+  [/^Recovering|^DegradedUnreachable/, 'visitors cannot reach your site right now. tor is retrying'],
+  [/^Broken/, 'tor could not host your site. reload the page to try again'],
+];
+async function watch() {
+  if (service && !busy) {
+    const state = await service.status().catch(() => 'Broken');
+    if (/^(Running|DegradedReachable)/.test(state)) wasUp = true;
+    // arti goes back to this state whenever it renews the address.
+    const renewing = wasUp && /^Bootstrapping/.test(state);
+    if (service && !busy) say(renewing ? 'renewing your address with tor. people can usually still visit' : STATES.find(([re]) => re.test(state))?.[1] ?? state);
+  }
+  setTimeout(watch, 1000);
+}
+
+/** Run one action at a time, showing its error if it has one. */
+async function act(what, fn) {
+  if (busy) return;
+  busy = true;
+  fail();
+  render();
+  try { await fn(); } catch (e) {
+    fail(what, e);
+    if (!service) say(site ? 'your folder is saved, but not hosted' : 'nothing is hosted');
+    if (!service && site) $('error').append(' reload the page to try again.');
+  }
+  busy = false;
+  render();
+}
+
+const host = (files) => act('could not host that folder', async () => {
+  say('reading the folder');
+  site = await store.save(await files, (n, of) => say(`copying file ${n} of ${of}`));
+  if (!service) await start();
+});
+
+const drop = $('drop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove('over'); });
+drop.addEventListener('drop', (e) => {
+  e.preventDefault();
+  drop.classList.remove('over');
+  host(filesFromDrop(e.dataTransfer));
+});
+// a near miss should not navigate away and take the site down.
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => e.preventDefault());
+
+$('choose').addEventListener('click', () => $('input').click());
+$('input').addEventListener('change', () => {
+  if ($('input').files.length) host(filesFromInput($('input')));
+  $('input').value = '';
+});
+$('copy').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText($('address').textContent);
+    $('copy').textContent = 'copied';
+    setTimeout(() => { $('copy').textContent = 'copy address'; }, 1500);
+  } catch (e) { fail('could not copy, select the address instead', e); }
+});
+$('remove').addEventListener('click', () => act('could not remove the site', async () => {
+  await service.close();
+  visitors.abort();
+  service = null;
+  await store.remove();
+  site = null;
+  $('visits').replaceChildren();
+  $('noVisits').hidden = false;
+  say('nothing is hosted. your address is kept for the next folder');
+}));
+
+if (!(await store.open())) {
+  say('your site is open in another tab. close that one, then reload this page');
+} else {
+  watch();
+  await act('could not start your saved site', async () => {
+    site = await store.load();
+    if (site) await start();
+    else say('nothing is hosted yet');
+  });
+}
+</script>
+</body>
+</html>
